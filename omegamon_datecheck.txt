@@ -1,0 +1,1127 @@
+OMEGAMON (CANDLE CORPORATION, V118COM, ASSEMBLED 07/02/85) - DISASSEMBLY OF THE DATE-EXPIRY CHECKS
+====================================================================================================
+
+SOURCE    SYS2.CANDLE.OM.LOAD on volume S34PB0 (dasd/s34pb0.3380), read-only extract.
+METHOD    Static disassembly from the load module text. Nothing was executed on MVS and nothing on
+          the volume was changed. The checks' arithmetic was re-implemented and run over 1988-2002
+          to obtain the dates below. Comments are interpretation; object code is verbatim.
+
+SUMMARY
+-------
+There is no single check. The date 09/30/89 (Julian 89.273) is tested in THREE places, and each
+hides the date in a different way, so searching for the packed date X'89273F' finds nothing.
+
+ #  MEMBER    CSECT / ROUTINE        WHEN                  HOW THE DATE IS HIDDEN
+ -  --------  ---------------------  --------------------  --------------------------------------------
+ 1  OMINIT    OMINPW   +D0           Startup               Stored 500 too high; X'1F4' subtracted
+ 2  OMEGAMON  OMBASE   +BC6          Each command line     Stored doubled; shifted right 1 bit
+ 3  OMEGAMON  OMSUB    S$SDCC00      $EXP exception check  Base-19 digits, scrambled by a shift table
+              (called by OMXSY +B7C)
+
+ CHECK 1 is the one that stops OMEGAMON from starting. Start here.
+
+WHAT HAPPENS, BY (EMULATED) SYSTEM DATE
+ #  Aug 1 1989          Sep 30 1989       Oct 1 1989       Oct 20 1989       Nov 14 1989
+ -  ------------------  ----------------  ---------------  ----------------  -------------------------
+ 1  "will expire" panel "expired" panel,  same             same              same
+                        nonzero return
+ 2  -                   -                 -                -                 Command names corrupted,
+                                                                             then forced termination
+ 3  "will expire" text  same              "expired" text   Misleading "DATA  same
+                                                           INTEGRITY LOST"
+                                                           message
+
+ Check 3 drops the century digit, so from the year 2000 it reads 2000 as year 00 and passes.
+ Checks 1 and 2 keep the century digit and still fail in 2000 and later.
+
+THE THREE OBFUSCATIONS, WORKED THROUGH
+ Target value: X'0089273F' = CVTDATE format 00YYDDDF = year 89, day 273 = September 30, 1989
+
+ CHECK 1   constant at 0034E8    X'00892933'
+           minus LA R2,X'1F4'  - X'000001F4'   (plain binary subtract on a packed-decimal value)
+                               = X'0089273F'
+
+ CHECK 2   constant at 004664    X'01124E7E'
+           SRL R0,1              shift right one bit (divide by 2)
+                               = X'0089273F'
+
+ CHECK 3   constant at 024158    X'0006F89D'
+           plus LNR(X'4D2')    - X'000004D2'   (LA then LNR, i.e. add -1234)
+                               = X'0006F3CB' = 455627
+           Divide by 19 five times. Each REMAINDER is one date digit. The shift table at 02415C
+           (8,12,20,16,4) says where that digit goes:
+               455627 / 19 = 23980 rem 7    7 << 8    00000700
+                23980 / 19 =  1262 rem 2    2 << 12   00002700
+                 1262 / 19 =    66 rem 8    8 << 20   00802700
+                   66 / 19 =     3 rem 9    9 << 16   00892700
+                    3 / 19 =     0 rem 3    3 << 4    00892730
+                               = X'00892730'   (sign nibble absent; it is not used)
+
+ MESSAGES  The warning text is encoded as well (section 4). For each byte b:
+               b >= X'F0' : literal character
+               otherwise  : EBCDIC char = table(b) + X'2B' + b   (table at 024688, modulo 256)
+
+ The only readable copy of the date is the text shown by the .EXP command (section 5). It is
+ display only: changing it would not affect any check.
+
+HOW TO READ THE LISTING
+ >>>     date-check instruction (loads the date, compares, or acts on the result)
+ OBF     obfuscation: hidden constant, or an instruction that decodes it
+ LOC     offset in the load module;  CSECT+ = offset in the CSECT;  all numbers are hex
+ TARGET  resolved address of a base-register operand
+ BO after TM means "branch if bit on"; BNO means "branch if bit off".
+
+CONTENTS
+ 1  CHECK 1 - OMINIT, CSECT OMINPW (complete CSECT)
+ 2  CHECK 2 - OMEGAMON, CSECT OMBASE, plus its termination path
+ 3  CHECK 3 - OMEGAMON, S$SDCC00 (date decoder) and the OMXSY $EXP caller
+ 4  Encoded message text and its decoder
+ 5  .EXP command (plain-text date, display only)
+ 6  Scope and limits
+
+* ##################################################################################################################################
+* # SECTION 1 - CHECK 1: STARTUP CHECK.  MEMBER OMINIT, CSECT OMINPW (ENTRY OM$INPW)
+* # R10 = 0033F6 (base)   R13 = main work area   R5 = local work area
+* # Flags in 8(R5):  X'10' = EXPIRED    X'20' = expires within 60 days    X'08' = second message line
+* ##################################################################################################################################
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    0033D0 +0      D6D4C9D5 D7E64040 40E5F1F1 F8C3D6D4   |OMINPW   V118COM|
+    0033E0 +10     F0F761F0 F261F8F5 40F1F17A F4F409E0   |07/02/85 11:44.\|
+    0033F0 +20     90ECD00C      OM$INPW  STM   R14,R12,C(R13)
+    0033F4 +24     05A0                   BALR  R10,R0
+    0033F6 +26     58E0D0B0               L     R14,B0(R13)
+    0033FA +2A     58E0E0B8               L     R14,B8(R14)
+    0033FE +2E     05EE                   BALR  R14,R14
+    003400 +30     C9D5D7E6               DC    C'INPW'
+    003404 +34     41000098               LA    R0,98(0)
+    003408 +38     1B11                   SR    R1,R1
+    00340A +3A     58E0D0B0               L     R14,B0(R13)
+    00340E +3E     58E0E028               L     R14,28(R14)
+    003412 +42     05EE                   BALR  R14,R14
+    003414 +44     0006                   DC    XL2'0006'
+    003416 +46     12FF                   LTR   R15,R15
+    003418 +48     4770A634               BNE   634(R10)                  003A2A
+    00341C +4C     1851                   LR    R5,R1
+    00341E +4E     410002D0               LA    R0,2D0(0)
+    003422 +52     1B11                   SR    R1,R1
+    003424 +54     41F0D178               LA    R15,178(R13)
+    003428 +58     58E0D0B0               L     R14,B0(R13)
+    00342C +5C     58E0E028               L     R14,28(R14)
+    003430 +60     05EE                   BALR  R14,R14
+    003432 +62     000F5BC9D7E6           DC    XL6'000F5BC9D7E6'
+    003438 +68     12FF                   LTR   R15,R15
+    00343A +6A     4780A050               BE    50(R10)                   003446
+    00343E +6E     41F00008               LA    R15,8(0)
+    003442 +72     47F0A61E               B     61E(R10)                  003A14
+    003446 +76     D201D15EA98E           MVC   15E(2,R13),98E(R10)       003D84
+    00344C +7C     D201D15CA98E           MVC   15C(2,R13),98E(R10)       003D84
+    003452 +82     58C0D178               L     R12,178(R13)
+    003456 +86     9200C069               MVI   69(R12),X'00'
+    00345A +8A     D207C06AA972           MVC   6A(8,R12),972(R10)        003D68
+    003460 +90     9200C072               MVI   72(R12),X'00'
+    003464 +94     D207C073A972           MVC   73(8,R12),972(R10)        003D68
+    00346A +9A     9200C07B               MVI   7B(R12),X'00'
+    00346E +9E     D207C07CA972           MVC   7C(8,R12),972(R10)        003D68
+    003474 +A4     9200C084               MVI   84(R12),X'00'
+    003478 +A8     D207C085A972           MVC   85(8,R12),972(R10)        003D68
+    00347E +AE     9240C08D               MVI   8D(R12),X'40'
+    003482 +B2     D23AC08EC08D           MVC   8E(59,R12),8D(R12)
+    003488 +B8     D207C061A97A           MVC   61(8,R12),97A(R10)        003D70
+    00348E +BE     D201C061D17E           MVC   61(2,R12),17E(R13)
+    003494 +C4     9208C060               MVI   60(R12),X'08'
+>>> 003498 +C8     9200D38B               MVI   38B(R13),X'00'                     Reset the check 2 bad-command counter
+*
+*   =====================  CHECK 1 STARTS HERE  =====================
+*   Get today from the CVT, rebuild the hidden expiry date, compare.
+*
+>>> 00349C +CC     58100010               L     R1,10(0)                           R1 -> CVT (address at absolute X'10')
+>>> 0034A0 +D0     58010038               L     R0,38(R1,0)                        R0 = CVTDATE = today, 00YYDDDF
+OBF 0034A4 +D4     5810A0F2               L     R1,F2(R10)                0034E8   R1 = X'00892933' (disguised date)
+OBF 0034A8 +D8     412001F4               LA    R2,1F4(0)                          R2 = X'1F4' = 500
+OBF 0034AC +DC     1B12                   SR    R1,R2                              R1 = X'0089273F' = 89.273 = 09/30/89
+>>> 0034AE +DE     1901                   CR    R0,R1                              *** COMPARE TODAY : EXPIRY DATE ***
+>>> 0034B0 +E0     47B0A0EA               BNL   EA(R10)                   0034E0   Today >= expiry -> EXPIRED (0034E0)
+    0034B4 +E4     90015000               STM   R0,R1,0(R5)                        Save today at 0(R5), expiry at 4(R5)
+    0034B8 +E8     D50050015005           CLC   1(1,R5),5(R5)                      Same year?
+    0034BE +EE     4780A0D2               BE    D2(R10)                   0034C8   Yes, skip year adjustment
+    0034C2 +F2     FA315000A990           AP    0(4,R5),990(2,R10)        003D86   No: today + 635 (1000-365) aligns YYDDD across a
+                                                                                   year end
+>>> 0034C8 +F8     FB3350045000           SP    4(4,R5),0(4,R5)                    Days left = expiry - today
+>>> 0034CE +FE     F9315004A992           CP    4(4,R5),992(2,R10)        003D88   Compare days left : 60
+>>> 0034D4 +104    4720A0F6               BH    F6(R10)                   0034EC   More than 60 days left -> no message
+>>> 0034D8 +108    96205008               OI    8(R5),X'20'                        Set X'20': expires soon
+    0034DC +10C    47F0A0F6               B     F6(R10)                   0034EC
+>>> 0034E0 +110    96105008      EXPIRED  OI    8(R5),X'10'                        *** SET X'10': PRODUCT EXPIRED ***
+    0034E4 +114    47F0A0F6               B     F6(R10)                   0034EC
+OBF 0034E8 +118    00892933               DC    XL4'00892933'                      HIDDEN DATE: X'0089273F' + X'1F4'
+*
+*   ======================  CHECK 1 ENDS HERE  ======================
+*   The result is carried in flag byte 8(R5) and acted on further down.
+*
+    0034EC +11C    9110D18C      DATEDONE TM    18C(R13),X'10'
+    0034F0 +120    4710A110               BO    110(R10)                  003506
+    0034F4 +124    D502D18DA9A4           CLC   18D(3,R13),9A4(R10)       003D9A
+    0034FA +12A    4780A110               BE    110(R10)                  003506
+    0034FE +12E    95E5D18D               CLI   18D(R13),X'E5'
+    003502 +132    4770A17E               BNE   17E(R10)                  003574
+    003506 +136    D207C050A896           MVC   50(8,R12),896(R10)        003C8C
+    00350C +13C    D201C050D17E           MVC   50(2,R12),17E(R13)
+    003512 +142    4110C050               LA    R1,50(R12)
+    003516 +146    58E0D0B0               L     R14,B0(R13)
+    00351A +14A    58E0E108               L     R14,108(R14)
+    00351E +14E    05EE                   BALR  R14,R14
+    003520 +150    12FF                   LTR   R15,R15
+    003522 +152    4780A146               BE    146(R10)                  00353C
+    003526 +156    1B00                   SR    R0,R0
+    003528 +158    4110C050               LA    R1,50(R12)
+    00352C +15C    58F0D1B8               L     R15,1B8(R13)
+    003530 +160    58F0F0C4               L     R15,C4(R15)
+    003534 +164    05EF                   BALR  R14,R15
+    003536 +166    12FF                   LTR   R15,R15
+    003538 +168    4770A17E               BNE   17E(R10)                  003574
+    00353C +16C    1B00                   SR    R0,R0
+    00353E +16E    4110C050               LA    R1,50(R12)
+    003542 +172    58E0D0B0               L     R14,B0(R13)
+    003546 +176    58E0E058               L     R14,58(R14)
+    00354A +17A    05EE                   BALR  R14,R14
+    00354C +17C    12FF                   LTR   R15,R15
+    00354E +17E    4770A17E               BNE   17E(R10)                  003574
+    003552 +182    5000C04C               ST    R0,4C(R12)
+    003556 +186    96805008               OI    8(R5),X'80'
+    00355A +18A    95E5D18D               CLI   18D(R13),X'E5'
+    00355E +18E    4770A17E               BNE   17E(R10)                  003574
+    003562 +192    96405008               OI    8(R5),X'40'
+    003566 +196    D200500BD61F           MVC   B(1,R5),61F(R13)
+    00356C +19C    9404500B               NI    B(R5),X'04'
+    003570 +1A0    94FBD61F               NI    61F(R13),X'FB'
+    003574 +1A4    58E0D0B0               L     R14,B0(R13)
+    003578 +1A8    58E0E074               L     R14,74(R14)
+    00357C +1AC    05EE                   BALR  R14,R14
+    00357E +1AE    D203D2B4D1FC           MVC   2B4(4,R13),1FC(R13)
+    003584 +1B4    D703D2A4D2A4           XC    2A4(4,R13),2A4(R13)
+*
+*   -----  Act on the result: choose and display the message  -----
+*
+>>> 00358A +1BA    91305008               TM    8(R5),X'30'                        Expired or expiring soon?
+>>> 00358E +1BE    4770A1A8               BNE   1A8(R10)                  00359E   Yes -> build the message panel
+    003592 +1C2    41100004               LA    R1,4(0)
+    003596 +1C6    4570A67A               BAL   R7,67A(R10)               003A70
+    00359A +1CA    47F0A230               B     230(R10)                  003626
+    00359E +1CE    4570A6C4      MSGPANEL BAL   R7,6C4(R10)               003ABA
+    0035A2 +1D2    4570A698               BAL   R7,698(R10)               003A8E
+    0035A6 +1D6    5840D20C               L     R4,20C(R13)
+    0035AA +1DA    4B40A994               SH    R4,994(R10)               003D8A
+    0035AE +1DE    88400001               SRL   R4,1
+    0035B2 +1E2    41200001               LA    R2,1(0)
+    0035B6 +1E6    4570A6C4               BAL   R7,6C4(R10)               003ABA
+    0035BA +1EA    5830D2B4               L     R3,2B4(R13)
+    0035BE +1EE    1E34                   ALR   R3,R4
+>>> 0035C0 +1F0    91105008               TM    8(R5),X'10'                        Expired?
+>>> 0035C4 +1F4    4710A1EE               BO    1EE(R10)                  0035E4   Yes -> "expired" text
+    0035C8 +1F8    18F2                   LR    R15,R2
+    0035CA +1FA    41000040               LA    R0,40(0)
+    0035CE +1FE    1813                   LR    R1,R3
+    0035D0 +200    89F00010               SLL   R15,16
+    0035D4 +204    160F                   OR    R0,R15
+    0035D6 +206    58E0D0B0               L     R14,B0(R13)
+>>> 0035DA +20A    58E0E0A8               L     R14,A8(R14)                        S$EXM1EP: "This product will expire on 09/30/89."
+    0035DE +20E    05EE                   BALR  R14,R14
+    0035E0 +210    47F0A206               B     206(R10)                  0035FC
+    0035E4 +214    18F2          SAYEXPRD LR    R15,R2
+    0035E6 +216    41000040               LA    R0,40(0)
+    0035EA +21A    1813                   LR    R1,R3
+    0035EC +21C    89F00010               SLL   R15,16
+    0035F0 +220    160F                   OR    R0,R15
+    0035F2 +222    58E0D0B0               L     R14,B0(R13)
+>>> 0035F6 +226    58E0E0AC               L     R14,AC(R14)                        S$EXM2EP: "This product expired on 09/30/89."
+    0035FA +22A    05EE                   BALR  R14,R14
+    0035FC +22C    12FF                   LTR   R15,R15
+    0035FE +22E    4770A224               BNE   224(R10)                  00361A
+    003602 +232    91085008               TM    8(R5),X'08'                        Second message line already done?
+    003606 +236    4710A218               BO    218(R10)                  00360E
+    00360A +23A    4570A7E0               BAL   R7,7E0(R10)               003BD6
+    00360E +23E    4570A698               BAL   R7,698(R10)               003A8E
+    003612 +242    41220001               LA    R2,1(R2,0)
+    003616 +246    47F0A1C0               B     1C0(R10)                  0035B6
+    00361A +24A    96085008               OI    8(R5),X'08'
+    00361E +24E    4570A6C4               BAL   R7,6C4(R10)               003ABA
+    003622 +252    4570A698               BAL   R7,698(R10)               003A8E
+    003626 +256    41200001               LA    R2,1(0)
+    00362A +25A    5830D2B4               L     R3,2B4(R13)
+    00362E +25E    5840D20C               L     R4,20C(R13)
+    003632 +262    18F2                   LR    R15,R2
+    003634 +264    1804                   LR    R0,R4
+    003636 +266    1813                   LR    R1,R3
+    003638 +268    89F00010               SLL   R15,16
+    00363C +26C    160F                   OR    R0,R15
+    00363E +26E    58E0D0B0               L     R14,B0(R13)
+    003642 +272    58E0E0A4               L     R14,A4(R14)                        S$CRMSEP: encoded copyright text
+    003646 +276    05EE                   BALR  R14,R14
+    003648 +278    12FF                   LTR   R15,R15
+    00364A +27A    4770A264               BNE   264(R10)                  00365A
+    00364E +27E    4570A698               BAL   R7,698(R10)               003A8E
+    003652 +282    41220001               LA    R2,1(R2,0)
+    003656 +286    47F0A234               B     234(R10)                  00362A
+    00365A +28A    9104500B               TM    B(R5),X'04'
+    00365E +28E    47E0A274               BNO   274(R10)                  00366A
+    003662 +292    9102500B               TM    B(R5),X'02'
+    003666 +296    4710A29C               BO    29C(R10)                  003692
+    00366A +29A    D502D18DA9A7           CLC   18D(3,R13),9A7(R10)       003D9D
+    003670 +2A0    4780A29C               BE    29C(R10)                  003692
+    003674 +2A4    D502D18DA9AA           CLC   18D(3,R13),9AA(R10)       003DA0
+    00367A +2AA    4780A29C               BE    29C(R10)                  003692
+    00367E +2AE    4570A698               BAL   R7,698(R10)               003A8E
+    003682 +2B2    4100001B               LA    R0,1B(0)
+    003686 +2B6    4110A91F               LA    R1,91F(R10)               003D15
+    00368A +2BA    4570A6DC               BAL   R7,6DC(R10)               003AD2
+    00368E +2BE    4570A698               BAL   R7,698(R10)               003A8E
+    003692 +2C2    5820D204               L     R2,204(R13)
+    003696 +2C6    0620                   BCTR  R2,R0
+    003698 +2C8    4020D464               STH   R2,464(R13)
+    00369C +2CC    4570A6FC               BAL   R7,6FC(R10)               003AF2
+>>> 0036A0 +2D0    91105008               TM    8(R5),X'10'                        Expired?
+>>> 0036A4 +2D4    4710A2BA               BO    2BA(R10)                  0036B0   Yes -> skip the logon fields
+    0036A8 +2D8    91405008               TM    8(R5),X'40'                        Logon panel wanted?
+    0036AC +2DC    4710A2CA               BO    2CA(R10)                  0036C0
+    0036B0 +2E0    4810D464               LH    R1,464(R13)
+    0036B4 +2E4    4C10D20E               MH    R1,20E(R13)
+    0036B8 +2E8    40105024               STH   R1,24(R5)
+    0036BC +2EC    47F0A3FC               B     3FC(R10)                  0037F2
+    0036C0 +2F0    92403000               MVI   0(R3),X'40'
+    0036C4 +2F4    5810D20C               L     R1,20C(R13)
+    0036C8 +2F8    4610A2DC               BCT   R1,2DC(R10)               0036D2
+    0036CC +2FC    D20030013000           MVC   1(1,R3),0(R3)
+    0036D2 +302    4410A2D6               EX    R1,2D6(R10)               0036CC
+    0036D6 +306    41313001               LA    R3,1(R1,R3)
+    0036DA +30A    4410A2D6               EX    R1,2D6(R10)               0036CC
+    0036DE +30E    41313001               LA    R3,1(R1,R3)
+    0036E2 +312    41100002               LA    R1,2(0)
+    0036E6 +316    5A10D2A4               A     R1,2A4(R13)
+    0036EA +31A    5010D2A4               ST    R1,2A4(R13)
+    0036EE +31E    5810D20C               L     R1,20C(R13)
+    0036F2 +322    4B10A996               SH    R1,996(R10)               003D8C
+    0036F6 +326    1801                   LR    R0,R1
+    0036F8 +328    5010501C               ST    R1,1C(R5)
+    0036FC +32C    88100001               SRL   R1,1
+    003700 +330    1B01                   SR    R0,R1
+    003702 +332    50005020               ST    R0,20(R5)
+    003706 +336    92403000               MVI   0(R3),X'40'
+    00370A +33A    4610A31E               BCT   R1,31E(R10)               003714
+    00370E +33E    D20030013000           MVC   1(1,R3),0(R3)
+    003714 +344    4410A318               EX    R1,318(R10)               00370E
+    003718 +348    41313001               LA    R3,1(R1,R3)
+    00371C +34C    5820D20C               L     R2,20C(R13)
+    003720 +350    4C20D2A6               MH    R2,2A6(R13)
+    003724 +354    41212012               LA    R2,12(R1,R2)
+    003728 +358    40205026               STH   R2,26(R5)
+    00372C +35C    5A20D20C               A     R2,20C(R13)
+    003730 +360    40205028               STH   R2,28(R5)
+    003734 +364    5A20D20C               A     R2,20C(R13)
+    003738 +368    4020502A               STH   R2,2A(R5)
+    00373C +36C    5A20D20C               A     R2,20C(R13)
+    003740 +370    4020502C               STH   R2,2C(R5)
+    003744 +374    4140A8BE               LA    R4,8BE(R10)               003CB4
+    003748 +378    D20F30004008           MVC   0(16,R3),8(R4)
+    00374E +37E    58240004               L     R2,4(R4,0)
+    003752 +382    4122C000               LA    R2,0(R2,R12)
+    003756 +386    921D3010               MVI   10(R3),X'1D'
+    00375A +38A    D20030114003           MVC   11(1,R3),3(R4)
+    003760 +390    D2073012A982           MVC   12(8,R3),982(R10)         003D78
+    003766 +396    95002000               CLI   0(R2),X'00'
+    00376A +39A    4780A37E               BE    37E(R10)                  003774
+    00376E +39E    D20730122001           MVC   12(8,R3),1(R2)
+    003774 +3A4    921D301A               MVI   1A(R3),X'1D'
+    003778 +3A8    92E8301B               MVI   1B(R3),X'E8'
+    00377C +3AC    4133001C               LA    R3,1C(R3,0)
+    003780 +3B0    41440018               LA    R4,18(R4,0)
+    003784 +3B4    95FF4000               CLI   0(R4),X'FF'
+    003788 +3B8    4780A39E               BE    39E(R10)                  003794
+    00378C +3BC    4570A80C               BAL   R7,80C(R10)               003C02
+    003790 +3C0    47F0A352               B     352(R10)                  003748
+    003794 +3C4    D203501C5020           MVC   1C(4,R5),20(R5)
+    00379A +3CA    4570A80C               BAL   R7,80C(R10)               003C02
+    00379E +3CE    92403000               MVI   0(R3),X'40'
+    0037A2 +3D2    5810D20C               L     R1,20C(R13)
+    0037A6 +3D6    4610A3BA               BCT   R1,3BA(R10)               0037B0
+    0037AA +3DA    D20030013000           MVC   1(1,R3),0(R3)
+    0037B0 +3E0    4410A3B4               EX    R1,3B4(R10)               0037AA
+    0037B4 +3E4    41313001               LA    R3,1(R1,R3)
+    0037B8 +3E8    5810D20C               L     R1,20C(R13)
+    0037BC +3EC    4120003C               LA    R2,3C(0)
+    0037C0 +3F0    1B12                   SR    R1,R2
+    0037C2 +3F2    88100001               SRL   R1,1
+    0037C6 +3F6    4610A3DA               BCT   R1,3DA(R10)               0037D0
+    0037CA +3FA    D20030013000           MVC   1(1,R3),0(R3)
+    0037D0 +400    4410A3D4               EX    R1,3D4(R10)               0037CA
+    0037D4 +404    41313001               LA    R3,1(R1,R3)
+    0037D8 +408    D23B3000C08D           MVC   0(60,R3),8D(R12)
+    0037DE +40E    4133003C               LA    R3,3C(R3,0)
+    0037E2 +412    D5015024A998           CLC   24(2,R5),998(R10)         003D8E
+    0037E8 +418    4770A3FC               BNE   3FC(R10)                  0037F2
+    0037EC +41C    D20150245026           MVC   24(2,R5),26(R5)
+    0037F2 +422    92113000               MVI   0(R3),X'11'
+    0037F6 +426    D20130015024           MVC   1(2,R3),24(R5)
+    0037FC +42C    92133003               MVI   3(R3),X'13'
+    003800 +430    41330004               LA    R3,4(R3,0)
+    003804 +434    5B30D200               S     R3,200(R13)
+    003808 +438    5030500C               ST    R3,C(R5)
+    00380C +43C    4570A758               BAL   R7,758(R10)               003B4E   Show the panel and read the reply
+    003810 +440    47F0A612               B     612(R10)                  003A08
+>>> 003814 +444    91105008               TM    8(R5),X'10'                        Expired? (user pressed ENTER)
+>>> 003818 +448    4710A61A               BO    61A(R10)                  003A10   Yes -> refuse to continue
+    00381C +44C    956CD3DC               CLI   3DC(R13),X'6C'
+    003820 +450    4780A62C               BE    62C(R10)                  003A22
+    003824 +454    957DD3DC               CLI   3DC(R13),X'7D'
+    003828 +458    4770A17E               BNE   17E(R10)                  003574
+    00382C +45C    91805008               TM    8(R5),X'80'
+    003830 +460    47E0A624               BNO   624(R10)                  003A1A
+    003834 +464    91405008               TM    8(R5),X'40'
+    003838 +468    47E0A500               BNO   500(R10)                  0038F6
+    00383C +46C    5830D200               L     R3,200(R13)
+    003840 +470    5820D478               L     R2,478(R13)
+    003844 +474    4920A99A               CH    R2,99A(R10)               003D90
+    003848 +478    4740A60C               BL    60C(R10)                  003A02
+    00384C +47C    4920A99C               CH    R2,99C(R10)               003D92
+    003850 +480    4740A4D0               BL    4D0(R10)                  0038C6
+    003854 +484    41423000               LA    R4,0(R2,R3)
+    003858 +488    41330003               LA    R3,3(R3,0)
+    00385C +48C    95113000               CLI   0(R3),X'11'
+    003860 +490    4770A60C               BNE   60C(R10)                  003A02
+    003864 +494    4570A86A               BAL   R7,86A(R10)               003C60
+    003868 +498    49105026               CH    R1,26(R5)
+    00386C +49C    4770A48C               BNE   48C(R10)                  003882
+    003870 +4A0    4110C069               LA    R1,69(R12)
+    003874 +4A4    4570A828               BAL   R7,828(R10)               003C1E
+    003878 +4A8    1934                   CR    R3,R4
+    00387A +4AA    47B0A4D0               BNL   4D0(R10)                  0038C6
+    00387E +4AE    4570A86A               BAL   R7,86A(R10)               003C60
+    003882 +4B2    49105028               CH    R1,28(R5)
+    003886 +4B6    4770A4A6               BNE   4A6(R10)                  00389C
+    00388A +4BA    4110C072               LA    R1,72(R12)
+    00388E +4BE    4570A828               BAL   R7,828(R10)               003C1E
+    003892 +4C2    1934                   CR    R3,R4
+    003894 +4C4    47B0A4D0               BNL   4D0(R10)                  0038C6
+    003898 +4C8    4570A86A               BAL   R7,86A(R10)               003C60
+    00389C +4CC    4910502A               CH    R1,2A(R5)
+    0038A0 +4D0    4770A4C0               BNE   4C0(R10)                  0038B6
+    0038A4 +4D4    4110C07B               LA    R1,7B(R12)
+    0038A8 +4D8    4570A828               BAL   R7,828(R10)               003C1E
+    0038AC +4DC    1934                   CR    R3,R4
+    0038AE +4DE    47B0A4D0               BNL   4D0(R10)                  0038C6
+    0038B2 +4E2    4570A86A               BAL   R7,86A(R10)               003C60
+    0038B6 +4E6    4910502C               CH    R1,2C(R5)
+    0038BA +4EA    4770A60C               BNE   60C(R10)                  003A02
+    0038BE +4EE    4110C084               LA    R1,84(R12)
+    0038C2 +4F2    4570A828               BAL   R7,828(R10)               003C1E
+    0038C6 +4F6    9500C069               CLI   69(R12),X'00'
+    0038CA +4FA    4770A4E8               BNE   4E8(R10)                  0038DE
+    0038CE +4FE    D20EC0A3A89E           MVC   A3(15,R12),89E(R10)       003C94
+    0038D4 +504    D20150245026           MVC   24(2,R5),26(R5)
+    0038DA +50A    47F0A17E               B     17E(R10)                  003574
+    0038DE +50E    9500C072               CLI   72(R12),X'00'
+    0038E2 +512    4770A500               BNE   500(R10)                  0038F6
+    0038E6 +516    D20FC0A3A8AD           MVC   A3(16,R12),8AD(R10)       003CA3
+    0038EC +51C    D20150245028           MVC   24(2,R5),28(R5)
+    0038F2 +522    47F0A17E               B     17E(R10)                  003574
+    0038F6 +526    92C9C048               MVI   48(R12),X'C9'
+    0038FA +52A    9200C049               MVI   49(R12),X'00'
+    0038FE +52E    9240C08D               MVI   8D(R12),X'40'
+    003902 +532    D23AC08EC08D           MVC   8E(59,R12),8D(R12)
+    003908 +538    58F0C04C               L     R15,4C(R12)
+    00390C +53C    41105010               LA    R1,10(R5)
+    003910 +540    4100C000               LA    R0,0(R12)
+    003914 +544    50001000               ST    R0,0(R1)
+    003918 +548    92801000               MVI   0(R1),X'80'
+    00391C +54C    05EF                   BALR  R14,R15
+    00391E +54E    9180C049               TM    49(R12),X'80'
+    003922 +552    47E0A53A               BNO   53A(R10)                  003930
+    003926 +556    D70150245024           XC    24(2,R5),24(R5)
+    00392C +55C    47F0A17E               B     17E(R10)                  003574
+    003930 +560    D600D61F500B           OC    61F(1,R13),B(R5)
+    003936 +566    12FF                   LTR   R15,R15
+    003938 +568    4770A55C               BNE   55C(R10)                  003952
+    00393C +56C    D200D4E1C05B           MVC   4E1(1,R13),5B(R12)
+    003942 +572    9180C058               TM    58(R12),X'80'
+    003946 +576    47E0A624               BNO   624(R10)                  003A1A
+    00394A +57A    9602D4E0               OI    4E0(R13),X'02'
+    00394E +57E    47F0A624               B     624(R10)                  003A1A
+    003952 +582    58E0D0B0               L     R14,B0(R13)
+    003956 +586    58E0E074               L     R14,74(R14)
+    00395A +58A    05EE                   BALR  R14,R14
+    00395C +58C    D203D2B4D1FC           MVC   2B4(4,R13),1FC(R13)
+    003962 +592    D703D2A4D2A4           XC    2A4(4,R13),2A4(R13)
+    003968 +598    41100004               LA    R1,4(0)
+    00396C +59C    4570A67A               BAL   R7,67A(R10)               003A70
+    003970 +5A0    4570A6C4               BAL   R7,6C4(R10)               003ABA
+    003974 +5A4    4570A698               BAL   R7,698(R10)               003A8E
+    003978 +5A8    4570A6C4               BAL   R7,6C4(R10)               003ABA
+    00397C +5AC    41000037               LA    R0,37(0)
+    003980 +5B0    4110A93A               LA    R1,93A(R10)               003D30
+    003984 +5B4    4570A6DC               BAL   R7,6DC(R10)               003AD2
+    003988 +5B8    4570A698               BAL   R7,698(R10)               003A8E
+    00398C +5BC    4570A6C4               BAL   R7,6C4(R10)               003ABA
+    003990 +5C0    4570A698               BAL   R7,698(R10)               003A8E
+    003994 +5C4    41100001               LA    R1,1(0)
+    003998 +5C8    4570A67A               BAL   R7,67A(R10)               003A70
+    00399C +5CC    4100003C               LA    R0,3C(0)
+    0039A0 +5D0    4110C08D               LA    R1,8D(R12)
+    0039A4 +5D4    4570A6DC               BAL   R7,6DC(R10)               003AD2
+    0039A8 +5D8    4570A698               BAL   R7,698(R10)               003A8E
+    0039AC +5DC    4570A6FC               BAL   R7,6FC(R10)               003AF2
+    0039B0 +5E0    4810D464               LH    R1,464(R13)
+    0039B4 +5E4    4C10D20E               MH    R1,20E(R13)
+    0039B8 +5E8    40105024               STH   R1,24(R5)
+    0039BC +5EC    92113000               MVI   0(R3),X'11'
+    0039C0 +5F0    D20130015024           MVC   1(2,R3),24(R5)
+    0039C6 +5F6    92133003               MVI   3(R3),X'13'
+    0039CA +5FA    41330004               LA    R3,4(R3,0)
+    0039CE +5FE    5B30D200               S     R3,200(R13)
+    0039D2 +602    5030500C               ST    R3,C(R5)
+    0039D6 +606    9620D46A               OI    46A(R13),X'20'
+    0039DA +60A    5810D200               L     R1,200(R13)
+    0039DE +60E    5800500C               L     R0,C(R5)
+    0039E2 +612    58F0D48C               L     R15,48C(R13)
+    0039E6 +616    05EF                   BALR  R14,R15
+    0039E8 +618    05A0                   BALR  R10,R0
+    0039EA +61A    58A0A396               L     R10,396(R10)              00378C
+    0039EE +61E    5810A892               L     R1,892(R10)               003C88
+    0039F2 +622    1B00                   SR    R0,R0
+    0039F4 +624    58F0D1B8               L     R15,1B8(R13)
+    0039F8 +628    58F0F084               L     R15,84(R15)
+    0039FC +62C    05EF                   BALR  R14,R15
+    0039FE +62E    47F0A62C               B     62C(R10)                  003A22
+    003A02 +632    411000C8               LA    R1,C8(0)
+    003A06 +636    0A0D                   SVC   13
+*
+*   -----  Act on the result: set the return code  -----
+*
+>>> 003A08 +638    91105008               TM    8(R5),X'10'                        Expired?
+>>> 003A0C +63C    47E0A624               BNO   624(R10)                  003A1A   No -> return code 0
+>>> 003A10 +640    45F0A61E      REFUSE   BAL   R15,61E(R10)              003A14   *** EXPIRED EXIT: R15 = address 003A14, so
+                                                                                   nonzero ***
+>>> 003A14 +644    184F                   LR    R4,R15                             Return code = that address (never zero)
+    003A16 +646    47F0A63C               B     63C(R10)                  003A32
+    003A1A +64A    41400000      RC0      LA    R4,0(0)                            Return code 0: continue startup
+    003A1E +64E    47F0A63C               B     63C(R10)                  003A32
+    003A22 +652    41400004      RC4      LA    R4,4(0)                            Return code 4
+    003A26 +656    47F0A63C               B     63C(R10)                  003A32
+    003A2A +65A    41400008      RC8      LA    R4,8(0)                            Return code 8
+    003A2E +65E    47F0A660               B     660(R10)                  003A56
+    003A32 +662    D700C072C072  EXIT     XC    72(1,R12),72(R12)
+    003A38 +668    D707C073C073           XC    73(8,R12),73(R12)
+    003A3E +66E    D700C084C084           XC    84(1,R12),84(R12)
+    003A44 +674    D707C085C085           XC    85(8,R12),85(R12)
+    003A4A +67A    1815                   LR    R1,R5
+    003A4C +67C    58E0D0B0               L     R14,B0(R13)
+    003A50 +680    58E0E00C               L     R14,C(R14)
+    003A54 +684    05EE                   BALR  R14,R14
+    003A56 +686    94DFD46A               NI    46A(R13),X'DF'
+    003A5A +68A    58E0D0B0               L     R14,B0(R13)
+    003A5E +68E    58E0E0BC               L     R14,BC(R14)
+    003A62 +692    05EE                   BALR  R14,R14
+>>> 003A64 +694    18F4                   LR    R15,R4                             R15 = return code to caller
+    003A66 +696    58ED000C               L     R14,C(R13,0)
+    003A6A +69A    980CD014               LM    R0,R12,14(R13)
+    003A6E +69E    07FE                   BR    R14                                OMINIT 0026AA tests R15; nonzero abandons startup
+*
+*   -----  Screen-handling subroutines (no date logic)  -----
+*
+    003A70 +6A0    58F0D2A4               L     R15,2A4(R13)
+    003A74 +6A4    1AF1                   AR    R15,R1
+    003A76 +6A6    50F0D2A4               ST    R15,2A4(R13)
+    003A7A +6AA    58F0D20C               L     R15,20C(R13)
+    003A7E +6AE    1CE1                   MR    R14,R1
+    003A80 +6B0    5AF0D2B4               A     R15,2B4(R13)
+    003A84 +6B4    50F0D2B4               ST    R15,2B4(R13)
+    003A88 +6B8    07F7                   BR    R7
+    003A8A +6BA    47F0A230               B     230(R10)                  003626
+    003A8E +6BE    58F0D2B4               L     R15,2B4(R13)
+    003A92 +6C2    926EF000               MVI   0(R15),X'6E'
+    003A96 +6C6    5AF0D20C               A     R15,20C(R13)
+    003A9A +6CA    50F0D2B4               ST    R15,2B4(R13)
+    003A9E +6CE    41000001               LA    R0,1(0)
+    003AA2 +6D2    5A00D2A4               A     R0,2A4(R13)
+    003AA6 +6D6    5000D2A4               ST    R0,2A4(R13)
+    003AAA +6DA    58F0D1C8               L     R15,1C8(R13)
+    003AAE +6DE    1AF0                   AR    R15,R0
+    003AB0 +6E0    4300D186               IC    R0,186(R13)
+    003AB4 +6E4    420F0000               STC   R0,0(R15,0)
+    003AB8 +6E8    07F7                   BR    R7
+    003ABA +6EA    58E0D2B4               L     R14,2B4(R13)
+    003ABE +6EE    41EE0001               LA    R14,1(R14,0)
+    003AC2 +6F2    58F0D20C               L     R15,20C(R13)
+    003AC6 +6F6    06F0                   BCTR  R15,R0
+    003AC8 +6F8    1B11                   SR    R1,R1
+    003ACA +6FA    BF18A9AD               ICM   R1,B'1000',9AD(R10)       003DA3
+    003ACE +6FE    0EE0                   MVCL  R14,R0
+    003AD0 +700    07F7                   BR    R7
+    003AD2 +702    58E0D20C               L     R14,20C(R13)
+    003AD6 +706    1BE0                   SR    R14,R0
+    003AD8 +708    88E00001               SRL   R14,1
+    003ADC +70C    5AE0D2B4               A     R14,2B4(R13)
+    003AE0 +710    18F0                   LR    R15,R0
+    003AE2 +712    46F0A6F6               BCT   R15,6F6(R10)              003AEC
+    003AE6 +716    D200E0001000           MVC   0(1,R14),0(R1)
+    003AEC +71C    44F0A6F0               EX    R15,6F0(R10)              003AE6
+    003AF0 +720    07F7                   BR    R7
+    003AF2 +722    5830D200               L     R3,200(R13)
+    003AF6 +726    92273000               MVI   0(R3),X'27'
+    003AFA +72A    D2003001D18B           MVC   1(1,R3),18B(R13)
+    003B00 +730    92F33002               MVI   2(R3),X'F3'
+    003B04 +734    41330003               LA    R3,3(R3,0)
+    003B08 +738    9180D46A               TM    46A(R13),X'80'
+    003B0C +73C    47E0A728               BNO   728(R10)                  003B1E
+    003B10 +740    92113000               MVI   0(R3),X'11'
+    003B14 +744    D2013001A99E           MVC   1(2,R3),99E(R10)          003D94
+    003B1A +74A    41330003               LA    R3,3(R3,0)
+    003B1E +74E    92113000               MVI   0(R3),X'11'
+    003B22 +752    D2013001A9A0           MVC   1(2,R3),9A0(R10)          003D96
+    003B28 +758    921D3003               MVI   3(R3),X'1D'
+    003B2C +75C    92E83004               MVI   4(R3),X'E8'
+    003B30 +760    41330005               LA    R3,5(R3,0)
+    003B34 +764    58F0D2B4               L     R15,2B4(R13)
+    003B38 +768    58E0D1FC               L     R14,1FC(R13)
+    003B3C +76C    41EE0001               LA    R14,1(R14,0)
+    003B40 +770    1BFE                   SR    R15,R14
+    003B42 +772    1803                   LR    R0,R3
+    003B44 +774    181F                   LR    R1,R15
+    003B46 +776    4133F000               LA    R3,0(R3,R15)
+    003B4A +77A    0E0E                   MVCL  R0,R14
+    003B4C +77C    07F7                   BR    R7
+    003B4E +77E    9620D46A               OI    46A(R13),X'20'
+    003B52 +782    5810D200               L     R1,200(R13)
+    003B56 +786    5800500C               L     R0,C(R5)
+    003B5A +78A    58F0D48C               L     R15,48C(R13)
+    003B5E +78E    05EF                   BALR  R14,R15
+    003B60 +790    05A0                   BALR  R10,R0
+    003B62 +792    58A0A21E               L     R10,21E(R10)              003614
+    003B66 +796    95E5D18D               CLI   18D(R13),X'E5'
+    003B6A +79A    4780A7A8               BE    7A8(R10)                  003B9E
+    003B6E +79E    D502D18DA9A4           CLC   18D(3,R13),9A4(R10)       003D9A
+    003B74 +7A4    4780A7A8               BE    7A8(R10)                  003B9E
+    003B78 +7A8    9132D18C               TM    18C(R13),X'32'
+    003B7C +7AC    4740A7A8               BL    7A8(R10)                  003B9E
+    003B80 +7B0    5810D31C               L     R1,31C(R13)
+    003B84 +7B4    4910A88E               CH    R1,88E(R10)               003C84
+    003B88 +7B8    47B0A79A               BNL   79A(R10)                  003B90
+    003B8C +7BC    4810A88E               LH    R1,88E(R10)               003C84
+    003B90 +7C0    1B00                   SR    R0,R0
+    003B92 +7C2    58F0D1B8               L     R15,1B8(R13)
+    003B96 +7C6    58F0F084               L     R15,84(R15)
+    003B9A +7CA    05EF                   BALR  R14,R15
+    003B9C +7CC    07F7                   BR    R7
+    003B9E +7CE    9620D46A               OI    46A(R13),X'20'
+    003BA2 +7D2    58F0D488               L     R15,488(R13)
+    003BA6 +7D6    05EF                   BALR  R14,R15
+    003BA8 +7D8    05A0                   BALR  R10,R0
+    003BAA +7DA    58A0A1D6               L     R10,1D6(R10)              0035CC
+    003BAE +7DE    956ED3DC               CLI   3DC(R13),X'6E'
+    003BB2 +7E2    47770004               BNE   4(R7,0)
+    003BB6 +7E6    D501D47AA99A           CLC   47A(2,R13),99A(R10)       003D90
+    003BBC +7EC    47270004               BH    4(R7,0)
+    003BC0 +7F0    5810D200               L     R1,200(R13)
+    003BC4 +7F4    92271000               MVI   0(R1),X'27'
+    003BC8 +7F8    D2001001D18B           MVC   1(1,R1),18B(R13)
+    003BCE +7FE    92F31002               MVI   2(R1),X'F3'
+    003BD2 +802    47F0A758               B     758(R10)                  003B4E
+    003BD6 +806    41105030               LA    R1,30(R5)
+    003BDA +80A    D2011000A9A2           MVC   0(2,R1),9A2(R10)          003D98
+    003BE0 +810    D2011002A804           MVC   2(2,R1),804(R10)          003BFA
+    003BE6 +816    D23F10043000           MVC   4(64,R1),0(R3)
+    003BEC +81C    D2031044A807           MVC   44(4,R1),807(R10)         003BFD
+    003BF2 +822    0A23                   SVC   35
+    003BF4 +824    07F7                   BR    R7
+    003BF6 +826    47100005 80004040 0040200E            |......  . ..    |
+    003C02 +832    5810501C               L     R1,1C(R5)
+    003C06 +836    92403000               MVI   0(R3),X'40'
+    003C0A +83A    4610A81E               BCT   R1,81E(R10)               003C14
+    003C0E +83E    D20030013000           MVC   1(1,R3),0(R3)
+    003C14 +844    4410A818               EX    R1,818(R10)               003C0E
+    003C18 +848    41313001               LA    R3,1(R1,R3)
+    003C1C +84C    07F7                   BR    R7
+    003C1E +84E    92001000               MVI   0(R1),X'00'
+    003C22 +852    D2071001A972           MVC   1(8,R1),972(R10)          003D68
+    003C28 +858    41330003               LA    R3,3(R3,0)
+    003C2C +85C    18E3                   LR    R14,R3
+    003C2E +85E    95113000               CLI   0(R3),X'11'
+    003C32 +862    4780A84A               BE    84A(R10)                  003C40
+    003C36 +866    41330001               LA    R3,1(R3,0)
+    003C3A +86A    1934                   CR    R3,R4
+    003C3C +86C    4740A838               BL    838(R10)                  003C2E
+    003C40 +870    18F3                   LR    R15,R3
+    003C42 +872    1BFE                   SR    R15,R14
+    003C44 +874    07D7                   BNHR  R7
+    003C46 +876    42F10000               STC   R15,0(R1,0)
+    003C4A +87A    46F0A85E               BCT   R15,85E(R10)              003C54
+    003C4E +87E    D2001001E000           MVC   1(1,R1),0(R14)
+    003C54 +884    44F0A858               EX    R15,858(R10)              003C4E
+    003C58 +888    D6071001A972           OC    1(8,R1),972(R10)          003D68
+    003C5E +88E    07F7                   BR    R7
+    003C60 +890    BF1C3001               ICM   R1,B'1100',1(R3)
+    003C64 +894    91C03001               TM    1(R3),X'C0'
+    003C68 +898    4780A888               BE    888(R10)                  003C7E
+    003C6C +89C    8D000008               SLDL  R0,8
+    003C70 +8A0    89100002               SLL   R1,2
+    003C74 +8A4    8C000006               SRDL  R0,6
+    003C78 +8A8    88100014               SRL   R1,20
+    003C7C +8AC    07F7                   BR    R7
+    003C7E +8AE    88100010               SRL   R1,16
+    003C82 +8B2    07F7                   BR    R7
+*
+*   -----  Constants  -----
+*
+    003C84 +8B4    01F40000 0000012C D6D4E4C3 C8C5C3D2   |.4......OMUCHECK|
+    003C94 +8C4    D4C9E2E2 C9D5C740 E4E2C5D9 40C9C4D4   |MISSING USER IDM|
+    003CA4 +8D4    C9E2E2C9 D5C740D7 C1E2E2E6 D6D9C400   |ISSING PASSWORD.|
+    003CB4 +8E4    00000040 00000069 C5D5E3C5 D940E4E2   |... ....ENTER US|
+    003CC4 +8F4    C5D9C9C4 407E7E6E 0000004C 00000072   |ERID ==>...<....|
+    003CD4 +904    40404040 D7C1E2E2 E6D6D9C4 407E7E6E   |    PASSWORD ==>|
+    003CE4 +914    00000040 0000007B 40404040 404040C7   |... ...#       G|
+    003CF4 +924    D9D6E4D7 407E7E6E 0000004C 00000084   |ROUP ==>...<...d|
+    003D04 +934    D5C5E640 D7C1E2E2 E6D6D9C4 407E7E6E   |NEW PASSWORD ==>|
+    003D14 +944    FF40D793 8581A285 408889A3 40C5D5E3   |. Please hit ENT|
+    003D24 +954    C5D940A3 96408285 8789954B 40404040   |ER to begin.    |
+    003D34 +964    4040D6C2 A7A7A7A7 40E28583 A49989A3   |  OBxxxx Securit|
+    003D44 +974    A8409996 A4A38995 85408881 A2408182   |y routine has ab|
+    003D54 +984    9699A385 8440A2A3 8199A3A4 97404040   |orted startup   |
+    003D64 +994    40404000 40404040 40404040 D6D4C3C1   |   .        OMCA|
+    003D74 +9A4    D5C4D3C5 00000000 00000000 000033F6   |NDLE...........6|
+    003D84 +9B4    0001                                  |..              |
+    003D86 +9B6    635C                   DC    XL2'635C'                          P'635'
+>>> 003D88 +9B8    060C                   DC    XL2'060C'                          P'60' = warning window in days
+    003D8A +9BA    0040001A 00000003 00065D7F 40400044   |. ........)"  ..|
+    003D9A +9CA    E2D7C6C4 C5C4C4C9 D95C0000 00000000   |SPFDEDDIR*......|
+    003DAA +9DA    00000000 0000                         |......          |
+
+* ##################################################################################################################################
+* # SECTION 2 - CHECK 2: PER-COMMAND CHECK.  MEMBER OMEGAMON, CSECT OMBASE
+* # R10 = 004520 (base)   R13 = main work area
+* # 290(R13) = column 1 of the command line, 291-294(R13) = four-character command name
+* # 38B(R13) = count of commands corrupted so far (reset by check 1 at 003498)
+* ##################################################################################################################################
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    0045DE +BAE    4410A7C6               EX    R1,7C6(R10)               004CE6   Copy the command into the work area
+    0045E2 +BB2    9540D291               CLI   291(R13),X'40'                     Blank command?
+    0045E6 +BB6    4780A7A6               BE    7A6(R10)                  004CC6   Yes -> nothing to check
+    0045EA +BBA    D2069000D290           MVC   0(7,R9),290(R13)
+    0045F0 +BC0    D6039001D700           OC    1(4,R9),700(R13)
+*
+*   =====================  CHECK 2 STARTS HERE  =====================
+*   Rebuild the hidden date and compare it with CVTDATE.
+*
+OBF 0045F6 +BC6    5800A144               L     R0,144(R10)               004664   R0 = X'01124E7E' (disguised date)
+OBF 0045FA +BCA    88000001               SRL   R0,1                               R0 = X'0089273F' = 89.273 = 09/30/89
+    0045FE +BCE    5000D5C0               ST    R0,5C0(R13)                        Save expiry date
+>>> 004602 +BD2    58100010               L     R1,10(0)                           R1 -> CVT
+>>> 004606 +BD6    D203D5C41038           MVC   5C4(4,R13),38(R1)                  Copy CVTDATE = today
+>>> 00460C +BDC    F933D5C0D5C4           CP    5C0(4,R13),5C4(4,R13)              *** COMPARE EXPIRY : TODAY ***
+>>> 004612 +BE2    4720A148               BH    148(R10)                  004668   Expiry is later -> OK, run the command
+    004616 +BE6    D500D5C1D5C5           CLC   5C1(1,R13),5C5(R13)                Same year?
+    00461C +BEC    4780A106               BE    106(R10)                  004626   Yes, skip year adjustment
+    004620 +BF0    FA31D5C0ABAE           AP    5C0(4,R13),BAE(2,R10)     0050CE   No: expiry + 635 aligns YYDDD across a year end
+>>> 004626 +BF6    FB33D5C4D5C0           SP    5C4(4,R13),5C0(4,R13)              Days past expiry = today - expiry
+>>> 00462C +BFC    F931D5C4ABB0           CP    5C4(4,R13),BB0(2,R10)     0050D0   Compare days past : 45
+>>> 004632 +C02    4740A148               BL    148(R10)                  004668   Under 45 days -> OK, run the command
+*
+*   -----  45+ days past expiry: sabotage  -----
+*   No message is issued. The first 17 commands are silently corrupted;
+*   the next one terminates OMEGAMON.
+*
+>>> 004636 +C06    9510D38B               CLI   38B(R13),X'10'                     16 or fewer commands corrupted so far?
+>>> 00463A +C0A    47D0A124               BNH   124(R10)                  004644   Yes -> corrupt this one too
+>>> 00463E +C0E    58A0AB30               L     R10,B30(R10)              005050   No: 17 already done, so load the termination
+                                                                                   address
+>>> 004642 +C12    07FA                   BR    R10                                *** TERMINATE OMEGAMON (007BEE) ***
+>>> 004644 +C14    BF0FD291      GARBLE   ICM   R0,B'1111',291(R13)                Load the 4-character command name
+>>> 004648 +C18    89000001               SLL   R0,1                               *** Shift left 1 bit: name becomes garbage ***
+>>> 00464C +C1C    BE0FD291               STCM  R0,B'1111',291(R13)                Store it back; the command will not be recognized
+    004650 +C20    1B11                   SR    R1,R1
+    004652 +C22    4310D38B               IC    R1,38B(R13)
+    004656 +C26    41110001               LA    R1,1(R1,0)
+    00465A +C2A    4210D38B               STC   R1,38B(R13)                        Count it
+    00465E +C2E    47F0A148               B     148(R10)                  004668
+    004662 +C32    0000                   DC    XL2'0000'                          Alignment
+OBF 004664 +C34    01124E7E               DC    XL4'01124E7E'                      HIDDEN DATE: X'0089273F' x 2
+*
+*   ======================  CHECK 2 ENDS HERE  ======================
+*   Normal command lookup resumes.
+*
+    004668 +C38    BF0FD291      CMDOK    ICM   R0,B'1111',291(R13)
+    00466C +C3C    95E9D291               CLI   291(R13),X'E9'
+    004670 +C40    4770A170               BNE   170(R10)                  004690
+
+* Constants used by check 2
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+>>> 005050 +1620   00007BEE               DC    A(X'7BEE')                         Termination routine address
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    0050CE +169E   635C                   DC    XL2'635C'                          P'635'
+>>> 0050D0 +16A0   045C                   DC    XL2'045C'                          P'45' = days of grace
+
+* Termination path: 007BEE -> TERMSTOP
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    007BEE +41BE   05A0                   BALR  R10,R0
+    007BF0 +41C0   58A0A148               L     R10,148(R10)                       R10 = A(00792C), from 007D38
+    007BF4 +41C4   185F                   LR    R5,R15                             Keep the reason
+    007BF6 +41C6   1FFF                   SLR   R15,R15
+>>> 007BF8 +41C8   58A0A358               L     R10,358(R10)                       R10 = A(027910), from 007C84
+>>> 007BFC +41CC   07FA                   BR    R10                                Go to TERMSTOP in CSECT OMTERM
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    027910 +20     12FF          TERMSTOP LTR   R15,R15
+    027912 +22     4780A008               BE    8(R10)                    027918
+    027916 +26     1B55                   SR    R5,R5
+    027918 +28     9640D27C               OI    27C(R13),X'40'                     Mark session as terminating
+    02791C +2C     58F0D1B8               L     R15,1B8(R13)
+    027920 +30     58F0F0DC               L     R15,DC(R15)
+    027924 +34     05EF                   BALR  R14,R15
+    027926 +36     58E0D0B0               L     R14,B0(R13)
+    02792A +3A     58E0E0C0               L     R14,C0(R14)
+    02792E +3E     05EE                   BALR  R14,R14
+* (TERMSTOP continues with normal session cleanup; omitted, no date logic.)
+
+* ##################################################################################################################################
+* # SECTION 3 - CHECK 3: DATE DECODER.  MEMBER OMEGAMON, CSECT OMSUB, ENTRY S$SDCC00
+* # Returns R15 = today - expiry in days (negative = days left, positive = days past expiry)
+* # R15 = 0240D4 (base)   R3 -> hidden constant, then steps through the shift table   R11 = date built
+* ##################################################################################################################################
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    0240CE +36DE   90ECD00C      S$SDCC00 STM   R14,R12,C(R13)
+    0240D2 +36E2   05F0                   BALR  R15,R0
+*
+*   =====================  CHECK 3 STARTS HERE  =====================
+*   Decode the hidden date, one digit per pass.
+*
+OBF 0240D4 +36E4   411004D2               LA    R1,4D2(0)                          R1 = X'4D2' = 1234
+OBF 0240D8 +36E8   1111                   LNR   R1,R1                              R1 = -1234
+OBF 0240DA +36EA   4130F084               LA    R3,84(R15)                024158   R3 -> hidden constant
+OBF 0240DE +36EE   5A130000               A     R1,0(R3,0)                         R1 = X'6F89D' - X'4D2' = 455627
+OBF 0240E2 +36F2   41200005               LA    R2,5(0)                            Five digits to extract
+OBF 0240E6 +36F6   1BBB                   SR    R11,R11                            Date starts as zero
+    0240E8 +36F8   184B                   LR    R4,R11
+OBF 0240EA +36FA   1B00          DIGIT    SR    R0,R0                              Clear high half of dividend
+OBF 0240EC +36FC   5D00F09C               D     R0,9C(R15)                024170   Divide by 19: R0 = remainder = one digit
+OBF 0240F0 +3700   43430004               IC    R4,4(R3,0)                         R4 = shift count for this digit (8,12,20,16,4)
+OBF 0240F4 +3704   89004000               SLL   R0,0(R4)                           Move the digit to its position
+OBF 0240F8 +3708   1AB0                   AR    R11,R0                             Add it to the date
+OBF 0240FA +370A   41330001               LA    R3,1(R3,0)                         Next shift count
+OBF 0240FE +370E   4620F016               BCT   R2,16(R15)                0240EA   Loop; ends with R11 = X'00892730'
+*
+*   -----  Compare with today  -----
+*
+>>> 024102 +3712   58100010               L     R1,10(0)                           R1 -> CVT
+>>> 024106 +3716   58110038               L     R1,38(R1,0)                        R1 = CVTDATE = today
+>>> 02410A +371A   45E0F050               BAL   R14,50(R15)               024124   R2 = today as a day number
+    02410E +371E   181B                   LR    R1,R11                             R1 = decoded expiry date
+    024110 +3720   18B2                   LR    R11,R2                             R11 = today
+>>> 024112 +3722   45E0F050               BAL   R14,50(R15)               024124   R2 = expiry as a day number
+>>> 024116 +3726   1BB2                   SR    R11,R2                             *** TODAY - EXPIRY, IN DAYS ***
+>>> 024118 +3728   50BD0010               ST    R11,10(R13,0)                      Return it in the caller's R15
+    02411C +372C   98ECD00C               LM    R14,R12,C(R13)
+    024120 +3730   12FF                   LTR   R15,R15
+    024122 +3732   07FE                   BR    R14
+*
+*   -----  Subroutine: 00YYDDDF in R1 -> day number in R2  -----
+*
+    024124 +3734   89100008      TODAYNO  SLL   R1,8                               Drop century digit (year 2000 becomes 00)
+    024128 +3738   1B33                   SR    R3,R3
+    02412A +373A   41200005               LA    R2,5(0)
+    02412E +373E   4C30F0AE               MH    R3,AE(R15)                024182   R3 = R3 * 10
+    024132 +3742   1B00                   SR    R0,R0
+    024134 +3744   8D000004               SLDL  R0,4                               Next packed digit into R0
+    024138 +3748   1A30                   AR    R3,R0
+    02413A +374A   4620F05A               BCT   R2,5A(R15)                02412E
+    02413E +374E   5D20F0A0               D     R2,A0(R15)                024174   Divide by 1000: R3 = year, R2 = day of year
+    024142 +3752   1213                   LTR   R1,R3
+    024144 +3754   4780F082               BE    82(R15)                   024156
+    024148 +3758   4C10F0B0               MH    R1,B0(R15)                024184   Year * 365
+    02414C +375C   1A21                   AR    R2,R1
+    02414E +375E   0630                   BCTR  R3,R0
+    024150 +3760   88300002               SRL   R3,2                               Leap days = (year-1) / 4
+    024154 +3764   1A23                   AR    R2,R3
+    024156 +3766   07FE                   BR    R14
+*
+*   -----  Constants  -----
+*
+OBF 024158 +3768   0006F89D               DC    XL4'0006F89D'                      HIDDEN DATE: base-19 value + X'4D2'
+OBF 02415C +376C   080C141004             DC    XL5'080C141004'                    Shift table: 8, 12, 20, 16, 4
+    024161 +3771   40E4E2D9 D7E3D900 00000300 027910     | USRPTR......`. | Not referenced by this routine
+OBF 024170 +3780   00000013               DC    XL4'00000013'                      F'19' = radix
+    024174 +3784   000003E8               DC    XL4'000003E8'                      F'1000'
+    024178 +3788   00040003 28410028 4200                |..........      | Not referenced by this routine
+    024182 +3792   000A                   DC    XL2'000A'                          H'10'
+    024184 +3794   016D                   DC    XL2'016D'                          H'365'
+    024186 +3796   424143D1               DC    XL4'424143D1'
+
+* ==================================================================================================================================
+* = SECTION 3 (CONTINUED) - CALLER: CSECT OMXSY, EXCEPTION "$EXP"
+* = The exception table entry at 02FE30 names this routine "$EXP" and points to 02CFCC.
+* = R10 = 02CFCC (base)
+* ==================================================================================================================================
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    02CFCC +B7C    900F815C      $EXP     STM   R0,R15,15C(R8)
+    02CFD0 +B80    18AF                   LR    R10,R15
+    02CFD2 +B82    58E0D0B0               L     R14,B0(R13)
+>>> 02CFD6 +B86    58E0E0A0               L     R14,A0(R14)                        Service vector +A0 = S$SDCC00
+>>> 02CFDA +B8A    05EE                   BALR  R14,R14                            R15 = days past expiry
+>>> 02CFDC +B8C    12FF                   LTR   R15,R15                            *** TEST THE RESULT ***
+>>> 02CFDE +B8E    4720A028               BH    28(R10)                   02CFF4   Past expiry -> 02CFF4
+    02CFE2 +B92    131F                   LCR   R1,R15                             R1 = days left
+    02CFE4 +B94    4100003C               LA    R0,3C(0)                           60-day warning window
+>>> 02CFE8 +B98    1910                   CR    R1,R0                              Compare days left : 60
+>>> 02CFEA +B9A    47D0A036               BNH   36(R10)                   02D002   60 or fewer -> "will expire"
+    02CFEE +B9E    1BFF                   SR    R15,R15                            Otherwise no exception
+    02CFF0 +BA0    47F0A0FC               B     FC(R10)                   02D0C8
+    02CFF4 +BA4    41100014      PASTEXP  LA    R1,14(0)                           20 days
+>>> 02CFF8 +BA8    19F1                   CR    R15,R1                             Compare days past : 20
+>>> 02CFFA +BAA    4740A07E               BL    7E(R10)                   02D04A   Under 20 -> "expired"
+>>> 02CFFE +BAE    47F0A0C6               B     C6(R10)                   02D092   20 or more -> misleading message
+*
+*   -----  60 days or fewer left  -----
+*
+    02D002 +BB2    5810D6EC      WARN     L     R1,6EC(R13)
+    02D006 +BB6    58F08024               L     R15,24(R8)
+    02D00A +BBA    05EF                   BALR  R14,R15
+    02D00C +BBC    41F00001               LA    R15,1(0)
+    02D010 +BC0    41000040               LA    R0,40(0)
+    02D014 +BC4    1819                   LR    R1,R9
+    02D016 +BC6    89F00010               SLL   R15,16
+    02D01A +BCA    160F                   OR    R0,R15
+    02D01C +BCC    58E0D0B0               L     R14,B0(R13)
+    02D020 +BD0    58E0E0A8               L     R14,A8(R14)                        S$EXM1EP, line 1: "will expire"
+    02D024 +BD4    05EE                   BALR  R14,R14
+    02D026 +BD6    58F08020               L     R15,20(R8)
+    02D02A +BDA    05EF                   BALR  R14,R15
+    02D02C +BDC    41F00002               LA    R15,2(0)
+    02D030 +BE0    41000040               LA    R0,40(0)
+    02D034 +BE4    1819                   LR    R1,R9
+    02D036 +BE6    89F00010               SLL   R15,16
+    02D03A +BEA    160F                   OR    R0,R15
+    02D03C +BEC    58E0D0B0               L     R14,B0(R13)
+    02D040 +BF0    58E0E0A8               L     R14,A8(R14)                        S$EXM1EP, line 2: contact Candle
+    02D044 +BF4    05EE                   BALR  R14,R14
+    02D046 +BF6    47F0A0EE               B     EE(R10)                   02D0BA
+*
+*   -----  1 to 19 days past expiry  -----
+*
+    02D04A +BFA    5810D6EC      SAYEXPRD L     R1,6EC(R13)
+    02D04E +BFE    58F08024               L     R15,24(R8)
+    02D052 +C02    05EF                   BALR  R14,R15
+    02D054 +C04    41F00001               LA    R15,1(0)
+    02D058 +C08    41000040               LA    R0,40(0)
+    02D05C +C0C    1819                   LR    R1,R9
+    02D05E +C0E    89F00010               SLL   R15,16
+    02D062 +C12    160F                   OR    R0,R15
+    02D064 +C14    58E0D0B0               L     R14,B0(R13)
+    02D068 +C18    58E0E0AC               L     R14,AC(R14)                        S$EXM2EP, line 1: "expired"
+    02D06C +C1C    05EE                   BALR  R14,R14
+    02D06E +C1E    58F08020               L     R15,20(R8)
+    02D072 +C22    05EF                   BALR  R14,R15
+    02D074 +C24    41F00002               LA    R15,2(0)
+    02D078 +C28    41000040               LA    R0,40(0)
+    02D07C +C2C    1819                   LR    R1,R9
+    02D07E +C2E    89F00010               SLL   R15,16
+    02D082 +C32    160F                   OR    R0,R15
+    02D084 +C34    58E0D0B0               L     R14,B0(R13)
+    02D088 +C38    58E0E0AC               L     R14,AC(R14)                        S$EXM2EP, line 2: contact Candle
+    02D08C +C3C    05EE                   BALR  R14,R14
+    02D08E +C3E    47F0A0EE               B     EE(R10)                   02D0BA
+*
+*   -----  20 or more days past expiry  -----
+*   This message is selected only by the date. Nothing here examines a
+*   volume for damage, so it does not indicate a real integrity problem.
+*
+    02D092 +C42    5810D6EC      SAYLOST  L     R1,6EC(R13)
+    02D096 +C46    58F08024               L     R15,24(R8)
+    02D09A +C4A    05EF                   BALR  R14,R15
+    02D09C +C4C    41F00001               LA    R15,1(0)
+    02D0A0 +C50    41000040               LA    R0,40(0)
+    02D0A4 +C54    1819                   LR    R1,R9
+    02D0A6 +C56    89F00010               SLL   R15,16
+    02D0AA +C5A    160F                   OR    R0,R15
+    02D0AC +C5C    58E0D0B0               L     R14,B0(R13)
+>>> 02D0B0 +C60    58E0E0B0               L     R14,B0(R14)                        S$EXM3EP: "DATA INTEGRITY LOST ON VOLUME ......"
+    02D0B4 +C64    05EE                   BALR  R14,R14
+    02D0B6 +C66    47F0A0EE               B     EE(R10)                   02D0BA
+    02D0BA +C6A    58F08028      RAISE    L     R15,28(R8)
+    02D0BE +C6E    05EF                   BALR  R14,R15
+    02D0C0 +C70    41F00004               LA    R15,4(0)                           Return code 4: exception raised
+    02D0C4 +C74    47F0A0FC               B     FC(R10)                   02D0C8
+    02D0C8 +C78    50F08198      RETURN   ST    R15,198(R8)
+    02D0CC +C7C    980F815C               LM    R0,R15,15C(R8)
+    02D0D0 +C80    07FE                   BR    R14
+
+* ##################################################################################################################################
+* # SECTION 4 - ENCODED MESSAGES.  CSECT OMSUB, ENTRIES S$EXM1EP / S$EXM2EP / S$EXM3EP
+* # R15 = 0241EE (base) after the entry stubs   R0 = line number (high half), field width (low half)
+* # R1 -> output field   R2 -> encoded text: halfword length, then the bytes; X'FF' ends the list
+* ##################################################################################################################################
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    02418A +379A   90ECD00C      S$EXM1EP STM   R14,R12,C(R13)
+    02418E +379E   05F0                   BALR  R15,R0
+    024190 +37A0   5820F010               L     R2,10(R15)                0241FE   R2 -> encoded "will expire" text
+    024194 +37A4   58F0F014               L     R15,14(R15)               024202   Switch to the common base
+    024198 +37A8   47F0F010               B     10(R15)                   0241FE   Join common code at 0241FE
+    02419C +37AC   85C689A7               DC    XL4'85C689A7'
+    0241A0 +37B0   000245CA               DC    A(X'245CA')
+    0241A4 +37B4   000241EE               DC    A(X'241EE')
+    0241A8 +37B8   90ECD00C      S$EXM2EP STM   R14,R12,C(R13)
+    0241AC +37BC   05F0                   BALR  R15,R0
+    0241AE +37BE   5820F012               L     R2,12(R15)                024200   R2 -> encoded "expired" text
+    0241B2 +37C2   58F0F016               L     R15,16(R15)               024204
+    0241B6 +37C6   47F0F010               B     10(R15)                   0241FE
+    0241BA +37CA   A02858E0D0B0           DC    XL6'A02858E0D0B0'
+    0241C0 +37D0   00024616               DC    A(X'24616')
+    0241C4 +37D4   000241EE               DC    A(X'241EE')
+    0241C8 +37D8   90ECD00C      S$EXM3EP STM   R14,R12,C(R13)
+    0241CC +37DC   05F0                   BALR  R15,R0
+    0241CE +37DE   5820F012               L     R2,12(R15)                024200   R2 -> encoded "integrity lost" text
+    0241D2 +37E2   58F0F016               L     R15,16(R15)               024204
+    0241D6 +37E6   47F0F010               B     10(R15)                   0241FE
+    0241DA +37EA   A05C95E9D292           DC    XL6'A05C95E9D292'
+    0241E0 +37F0   0002465E               DC    A(X'2465E')
+    0241E4 +37F4   000241EE               DC    A(X'241EE')
+    0241E8 +37F8   90ECD00C      S$CRMSEP STM   R14,R12,C(R13)
+    0241EC +37FC   05F0                   BALR  R15,R0
+    0241EE +37FE   5820F0FA               L     R2,FA(R15)                0242E8
+    0241F2 +3802   9101F122               TM    122(R15),X'01'            024310
+    0241F6 +3806   47E0F010               BNO   10(R15)                   0241FE
+    0241FA +380A   5820F0FE               L     R2,FE(R15)                0242EC
+    0241FE +380E   18E0                   LR    R14,R0
+    024200 +3810   89E00010               SLL   R14,16
+    024204 +3814   88E00010               SRL   R14,16
+    024208 +3818   1840                   LR    R4,R0
+    02420A +381A   88400010               SRL   R4,16
+    02420E +381E   4BE0F10A               SH    R14,10A(R15)              0242F8
+    024212 +3822   92401000               MVI   0(R1),X'40'
+    024216 +3826   44E0F0F4               EX    R14,F4(R15)               0242E2
+    02421A +382A   41EE0002               LA    R14,2(R14,0)
+    02421E +382E   1B33                   SR    R3,R3
+    024220 +3830   BF332000               ICM   R3,B'0011',0(R2)
+    024224 +3834   4640F03E               BCT   R4,3E(R15)                02422C
+    024228 +3838   47F0F04E               B     4E(R15)                   02423C
+    02422C +383C   41232002               LA    R2,2(R3,R2)
+    024230 +3840   95FF2000               CLI   0(R2),X'FF'
+    024234 +3844   4780F0E6               BE    E6(R15)                   0242D4
+    024238 +3848   47F0F032               B     32(R15)                   024220
+    02423C +384C   193E                   CR    R3,R14
+    02423E +384E   4740F056               BL    56(R15)                   024244
+    024242 +3852   183E                   LR    R3,R14
+    024244 +3854   1BE3                   SR    R14,R3
+    024246 +3856   88E00001               SRL   R14,1
+    02424A +385A   4111E000               LA    R1,0(R1,R14)
+    02424E +385E   18E1                   LR    R14,R1
+*
+*   -----  Decode loop, one byte per pass  -----
+*
+OBF 024250 +3860   95F02002               CLI   2(R2),X'F0'                        Byte >= X'F0'?
+    024254 +3864   95F02002               CLI   2(R2),X'F0'
+OBF 024258 +3868   4740F078               BL    78(R15)                   024266   No -> decode it
+OBF 02425C +386C   D20010002002           MVC   0(1,R1),2(R2)                      Yes: literal character
+    024262 +3872   47F0F092               B     92(R15)                   024280
+    024266 +3876   1B44          DECODE   SR    R4,R4
+OBF 024268 +3878   43420002               IC    R4,2(R2,0)                         R4 = encoded byte b
+OBF 02426C +387C   5850F102               L     R5,102(R15)               0242F0   R5 -> table at 024688
+OBF 024270 +3880   41554000               LA    R5,0(R5,R4)                        R5 -> table(b)
+OBF 024274 +3884   43550000               IC    R5,0(R5,0)                         R5 = table(b)
+OBF 024278 +3888   4155402B               LA    R5,2B(R5,R4)                       R5 = table(b) + X'2B' + b
+OBF 02427C +388C   42510000               STC   R5,0(R1,0)                         Low byte is the EBCDIC character
+    024280 +3890   41110001               LA    R1,1(R1,0)
+    024284 +3894   41220001               LA    R2,1(R2,0)
+    024288 +3898   4630F066               BCT   R3,66(R15)                024254
+    02428C +389C   D703D010D010           XC    10(4,R13),10(R13)
+    024292 +38A2   95FEE000               CLI   0(R14),X'FE'                       Marker X'FE' (S$EXM3EP text only)?
+    024296 +38A6   4770F0EC               BNE   EC(R15)                   0242DA
+    02429A +38AA   9240E000               MVI   0(R14),X'40'
+    02429E +38AE   954BE000               CLI   0(R14),X'4B'                       Find the first period
+    0242A2 +38B2   4780F0C0               BE    C0(R15)                   0242AE
+    0242A6 +38B6   41EE0001               LA    R14,1(R14,0)
+    0242AA +38BA   47F0F0B0               B     B0(R15)                   02429E
+    0242AE +38BE   5830D62C               L     R3,62C(R13)                        R3 -> list of device blocks
+    0242B2 +38C2   BF2F3000               ICM   R2,B'1111',0(R3)
+    0242B6 +38C6   47D0F0EC               BNH   EC(R15)                   0242DA
+    0242BA +38CA   91022003               TM    3(R2),X'02'                        Test a flag in the block
+    0242BE +38CE   4710F0DC               BO    DC(R15)                   0242CA
+    0242C2 +38D2   41330004               LA    R3,4(R3,0)
+    0242C6 +38D6   47F0F0C4               B     C4(R15)                   0242B2
+>>> 0242CA +38DA   D205E000201C           MVC   0(6,R14),1C(R2)                    Insert a volume serial over "......"
+    0242D0 +38E0   47F0F0EC               B     EC(R15)                   0242DA
+    0242D4 +38E4   D203D010F106           MVC   10(4,R13),106(R15)        0242F4
+    0242DA +38EA   98ECD00C               LM    R14,R12,C(R13)
+    0242DE +38EE   12FF                   LTR   R15,R15
+    0242E0 +38F0   07FE                   BR    R14
+    0242E2 +38F2   D20010011000           MVC   1(1,R1),0(R1)
+    0242E8 +38F8   00024320               DC    A(X'24320')
+    0242EC +38FC   000243C8               DC    A(X'243C8')
+OBF 0242F0 +3900   00024688               DC    A(X'24688')                        A(decode table)
+    0242F4 +3904   00000004 000258E0 D0B058E0 CB9A6375   |.......\}^.\....|
+    024304 +3914   03E1FEEF 00010501 15418050 80CB9A63   |...........&....|
+    024314 +3924   7503E1FE EFFF0000 00000000            |............    |
+
+* Encoded text as stored, with the decoded result
+
+OBF 0245CA S$EXM1EP  length 37   decodes to: "This product will expire on 09/30/89."
+    0245CC   2E292B2D 01473345 0F55072F 01152B3D 3D011117 472B3311
+    0245E4   01454101 095B3B21 093B5D5B 53
+
+OBF 0245F1 S$EXM1EP  length 34   decodes to: "Please contact Candle Corporation."
+    0245F3   463D1103 2D110107 45412F03 072F0106 03410F3D 11010645
+    02460B   33474533 032F2B45 4153
+
+OBF 024616 S$EXM2EP  length 33   decodes to: "This product expired on 09/30/89."
+    024618   2E292B2D 01473345 0F55072F 01111747 2B33110F 01454101
+    024630   095B3B21 093B5D5B 53
+
+OBF 024639 S$EXM2EP  length 34   decodes to: "Please contact Candle Corporation."
+    02463B   463D1103 2D110107 45412F03 072F0106 03410F3D 11010645
+    024653   33474533 032F2B45 4153
+
+OBF 02465E S$EXM3EP  length 38   decodes to: ".DATA INTEGRITY LOST ON VOLUME ...... "
+    024660   FE0E022E 02012A40 2E102632 2A2E1801 3C442C2E 01444001
+    024678   56443C54 3E100153 53535353 5301
+
+* (In S$EXM3EP the first byte, X'FE', is a marker that is replaced by a blank.)
+
+* Worked example, first letter of "This": b = X'2E', table(X'2E') = X'8A', sum = X'E3' = C'T'
+
+* Decode table (96 bytes)
+    024688   15149453 93529251 BDBCBFBE BBBA8B4A
+    024698   8A498948 A766A665 A564A463 AAA9ACAB
+    0246A8   A8A7A9A8 11107635 75347433 8B4A8A49
+    0246B8   66257C3B 8443702F 6F2EFCFB 6C2B6B2A
+    0246C8   6A29FEFD 67266625 65246423 E5E46928
+    0246D8   6827CECD 65246423 74737473 7170D1D0
+
+* ##################################################################################################################################
+* # SECTION 5 - .EXP COMMAND.  CSECT OMICMD, ENTRY ICMD#EXP    (DISPLAY ONLY - NOT A CHECK)
+* ##################################################################################################################################
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    015288 +1FD8   D2289000A9CB  ICMD#EXP MVC   0(41,R9),9CB(R10)         015C53   Move the plain-text message to the screen line
+    01528E +1FDE   41909029               LA    R9,29(R9)
+    015292 +1FE2   47F0D42C               B     42C(R13)
+
+    LOC    CSECT+  OBJECT CODE   LABEL    OP    OPERANDS                  TARGET   COMMENT
+    015C53 +29A3   406E6E40 E38889A2 40D79996 84A483A3   | >> This Product|
+    015C63 +29B3   40C5E7D7 C9D9C5E2 40969540 F0F961F3   | EXPIRES on 09/3|
+    015C73 +29C3   F061F8F9 4B404C4C 40                  |0/89. <<        |
+
+* ##################################################################################################################################
+* # SECTION 6 - SCOPE AND LIMITS
+* ##################################################################################################################################
+
+  - All 14 members were scanned for CVTDATE references through the usual "L Rx,16" CVT load, and for
+    the packed date under shifts, small offsets and complement. Only the three checks above were found.
+  - The scan would not find a check that gets the date another way (for example from a TIME SVC result
+    saved earlier) and also encodes it differently. TIME SVCs do occur in other CSECTs; not every use
+    of their results was traced.
+  - What OMEGAMON does after OMINIT returns nonzero (OMINT, after the LINK at 001CFA) was not traced.
+  - Labels not in the ESD (EXPIRED, GARBLE, DIGIT and so on) were invented for readability. ESD names
+    are OMINPW, OM$INPW, OMBASE, TERMSTOP, S$SDCC00, S$EXM1EP, S$EXM2EP, S$EXM3EP, S$CRMSEP, OMXSY,
+    OMICMD and ICMD#EXP.
+  - The configuration's YROFFSET -38 maps 2026 to 1988, before the expiry date. It maps 2027 to 1989,
+    so the warnings return around August 1, 2027 and check 1 fails around September 30, 2027.
